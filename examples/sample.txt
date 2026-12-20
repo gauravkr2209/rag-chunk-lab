@@ -1,0 +1,9 @@
+Retrieval augmented generation grounds a language model in documents you control. The model does not memorise your files. Instead, your system searches for relevant passages at question time and places them in the prompt. That design keeps answers current and lets you cite sources.
+
+Chunking is the step most people rush. A document is split into pieces, each piece is embedded into a vector, and the vectors are stored in an index. When a question arrives, the closest vectors win. If a chunk mixes three topics, its vector is an average of all three and matches none of them well. If a chunk is a single sentence, it may match the question but lack the surrounding detail needed to answer it.
+
+Overlap is a common fix for boundary problems. By repeating the end of one chunk at the start of the next, an answer that straddles a boundary still appears whole somewhere. The cost is duplication. Every overlapped character is embedded, stored and searched again, so a generous overlap quietly inflates the index.
+
+Sentence aware chunking respects the structure of prose. Packing whole sentences keeps each chunk readable and avoids cutting a claim in half. Paragraph aware chunking goes further and preserves the author's own grouping, which often mirrors how ideas are organised. Neither approach is always better. The right choice depends on the document, the questions users ask, and the size of the embedding model.
+
+Measuring beats guessing. Count the chunks, look at the spread of sizes, and check how much text is duplicated. Then test retrieval with real questions and adjust. A small experiment on your own documents tells you more than any default setting copied from a tutorial.
