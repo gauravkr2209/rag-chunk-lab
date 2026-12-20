@@ -1,0 +1,56 @@
+# RAG Chunk Lab
+
+Compare text-chunking strategies **before** you embed — with numbers, not vibes.
+
+Chunk size and overlap quietly decide RAG quality: chunks that are too large
+dilute retrieval, chunks that are too small lose context, and overlap repeats
+text that you pay to embed. This dependency-free Python tool splits a document
+three ways and reports the trade-offs.
+
+## Strategies
+
+| Strategy | Behaviour |
+|---|---|
+| `fixed` | Sliding character window with overlap (the usual baseline) |
+| `sentence` | Packs whole sentences up to a character budget |
+| `paragraph` | Packs whole paragraphs; splits only oversized ones |
+
+## Usage
+
+```bash
+python chunk_lab.py examples/sample.txt --size 400 --overlap 80
+python chunk_lab.py notes.md --size 800 --json
+```
+
+Example output:
+
+```text
+strategy   chunks   min    mean  median   max    dup
+fixed           6    89   348.2   400.0   400  1.237
+sentence        5   242   336.2     372   374  0.995
+paragraph       7   103   239.9     282   315  0.994
+```
+
+`dup` is total chunk characters ÷ source characters. Above `1.0` means overlap
+duplication — extra embedding tokens for the same text.
+
+## What to look at
+
+- **mean / median vs max** — a low mean with a high max means uneven chunks;
+  retrieval sees very different amounts of context per hit.
+- **chunks** — more chunks means more vectors to store and search.
+- **dup** — the hidden cost of overlap.
+
+## Tests
+
+```bash
+python -m pytest tests/ -q
+```
+
+No dependencies beyond the Python 3.10+ standard library (pytest for tests).
+
+## Why I built this
+
+I build RAG apps (see [DocuSense](https://github.com/gauravkr2209/DocuSense)).
+Chunking settings were the knob I kept guessing at, so I made the trade-offs
+measurable on any document in one command.

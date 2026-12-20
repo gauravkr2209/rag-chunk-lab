@@ -1,0 +1,171 @@
+"""RAG Chunk Lab — compare text-chunking strategies before you embed.
+
+Chunk size and overlap quietly decide RAG quality: chunks that are too
+large dilute retrieval, chunks that are too small lose context. This
+dependency-free tool splits a document three ways and reports the
+trade-offs so you can pick settings with evidence, not vibes.
+
+Strategies
+----------
+fixed     : sliding character window with overlap (the baseline).
+sentence  : pack whole sentences up to a character budget.
+paragraph : pack whole paragraphs, splitting only oversized ones.
+
+Usage
+-----
+    python chunk_lab.py examples/sample.txt --size 400 --overlap 80
+    python chunk_lab.py notes.md --size 800 --json
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import statistics
+import sys
+from dataclasses import asdict, dataclass
+from pathlib import Path
+
+_SENTENCE_RE = re.compile(r"(?<=[.!?])\s+(?=[A-Z0-9\"'])")
+_PARAGRAPH_RE = re.compile(r"\n\s*\n")
+
+
+@dataclass
+class ChunkStats:
+    strategy: str
+    chunks: int
+    min_chars: int
+    max_chars: int
+    mean_chars: float
+    median_chars: float
+    total_chars: int  # includes overlap duplication
+    duplication_ratio: float  # total_chars / source_chars
+
+
+def _validate(size: int, overlap: int) -> None:
+    if size <= 0:
+        raise ValueError("size must be positive")
+    if overlap < 0 or overlap >= size:
+        raise ValueError("overlap must be >= 0 and smaller than size")
+
+
+def fixed_chunks(text: str, size: int, overlap: int = 0) -> list[str]:
+    """Sliding character window; every chunk except the last is `size` long."""
+    _validate(size, overlap)
+    text = text.strip()
+    if not text:
+        return []
+    step = size - overlap
+    return [text[i : i + size] for i in range(0, len(text), step) if text[i : i + size].strip()]
+
+
+def _pack(units: list[str], size: int, joiner: str) -> list[str]:
+    """Greedily pack units into chunks of at most `size` characters."""
+    chunks: list[str] = []
+    current = ""
+    for unit in units:
+        unit = unit.strip()
+        if not unit:
+            continue
+        if len(unit) > size:  # oversized unit: flush, then split it by sentence
+            if current:
+                chunks.append(current)
+                current = ""
+            sentences = [s for s in _SENTENCE_RE.split(unit) if s.strip()]
+            if len(sentences) > 1:
+                chunks.extend(_pack(sentences, size, joiner=" "))
+            else:
+                chunks.extend(fixed_chunks(unit, size, overlap=0))
+            continue
+        candidate = f"{current}{joiner}{unit}" if current else unit
+        if len(candidate) <= size:
+            current = candidate
+        else:
+            chunks.append(current)
+            current = unit
+    if current:
+        chunks.append(current)
+    return chunks
+
+
+def sentence_chunks(text: str, size: int) -> list[str]:
+    """Pack whole sentences; never cut a sentence unless it exceeds `size`."""
+    _validate(size, 0)
+    sentences = [s for s in _SENTENCE_RE.split(text.strip()) if s.strip()]
+    return _pack(sentences, size, joiner=" ")
+
+
+def paragraph_chunks(text: str, size: int) -> list[str]:
+    """Pack whole paragraphs; split only paragraphs longer than `size`."""
+    _validate(size, 0)
+    paragraphs = [p for p in _PARAGRAPH_RE.split(text.strip()) if p.strip()]
+    return _pack(paragraphs, size, joiner="\n\n")
+
+
+STRATEGIES = ("fixed", "sentence", "paragraph")
+
+
+def chunk(text: str, strategy: str, size: int, overlap: int = 0) -> list[str]:
+    if strategy == "fixed":
+        return fixed_chunks(text, size, overlap)
+    if strategy == "sentence":
+        return sentence_chunks(text, size)
+    if strategy == "paragraph":
+        return paragraph_chunks(text, size)
+    raise ValueError(f"unknown strategy {strategy!r}; choose from {STRATEGIES}")
+
+
+def stats_for(strategy: str, chunks: list[str], source_chars: int) -> ChunkStats:
+    lengths = [len(c) for c in chunks] or [0]
+    total = sum(lengths)
+    return ChunkStats(
+        strategy=strategy,
+        chunks=len(chunks),
+        min_chars=min(lengths),
+        max_chars=max(lengths),
+        mean_chars=round(statistics.fmean(lengths), 1),
+        median_chars=round(statistics.median(lengths), 1),
+        total_chars=total,
+        duplication_ratio=round(total / source_chars, 3) if source_chars else 0.0,
+    )
+
+
+def compare(text: str, size: int = 400, overlap: int = 80) -> list[ChunkStats]:
+    source_chars = len(text.strip())
+    return [stats_for(s, chunk(text, s, size, overlap), source_chars) for s in STRATEGIES]
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("file", help="UTF-8 text/Markdown file to chunk")
+    parser.add_argument("--size", type=int, default=400, help="max chunk chars (default 400)")
+    parser.add_argument("--overlap", type=int, default=80, help="fixed-strategy overlap (default 80)")
+    parser.add_argument("--json", action="store_true", help="emit JSON instead of a table")
+    args = parser.parse_args(argv)
+
+    text = Path(args.file).read_text(encoding="utf-8")
+    if not text.strip():
+        print("error: file is empty", file=sys.stderr)
+        return 2
+    try:
+        rows = compare(text, size=args.size, overlap=args.overlap)
+    except ValueError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+
+    if args.json:
+        print(json.dumps([asdict(r) for r in rows], indent=2))
+    else:
+        print(f"{'strategy':<10} {'chunks':>6} {'min':>5} {'mean':>7} {'median':>7} {'max':>5} {'dup':>6}")
+        for r in rows:
+            print(
+                f"{r.strategy:<10} {r.chunks:>6} {r.min_chars:>5} {r.mean_chars:>7} "
+                f"{r.median_chars:>7} {r.max_chars:>5} {r.duplication_ratio:>6}"
+            )
+        print("\ndup = total chunk chars / source chars (>1 means overlap duplication).")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
