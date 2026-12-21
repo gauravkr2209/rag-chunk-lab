@@ -10,6 +10,7 @@ Strategies
 fixed     : sliding character window with overlap (the baseline).
 sentence  : pack whole sentences up to a character budget.
 paragraph : pack whole paragraphs, splitting only oversized ones.
+heading   : pack whole Markdown sections, keeping each heading with its text.
 
 Usage
 -----
@@ -29,6 +30,7 @@ from pathlib import Path
 
 _SENTENCE_RE = re.compile(r"(?<=[.!?])\s+(?=[A-Z0-9\"'])")
 _PARAGRAPH_RE = re.compile(r"\n\s*\n")
+_HEADING_RE = re.compile(r"^(#{1,6})\s+\S", re.MULTILINE)
 
 
 @dataclass
@@ -103,7 +105,27 @@ def paragraph_chunks(text: str, size: int) -> list[str]:
     return _pack(paragraphs, size, joiner="\n\n")
 
 
-STRATEGIES = ("fixed", "sentence", "paragraph")
+def heading_chunks(text: str, size: int) -> list[str]:
+    """Pack whole Markdown sections; a heading stays with the text under it.
+
+    Text before the first heading is its own section. A section longer than
+    `size` is split by paragraph/sentence (only the first piece keeps the
+    heading). With no headings at all this falls back to paragraph packing,
+    so plain-text files still get a sensible result.
+    """
+    _validate(size, 0)
+    text = text.strip()
+    if not text:
+        return []
+    starts = [m.start() for m in _HEADING_RE.finditer(text)]
+    if not starts:
+        return paragraph_chunks(text, size)
+    bounds = ([0] if starts[0] > 0 else []) + starts + [len(text)]
+    sections = [text[bounds[i] : bounds[i + 1]].strip() for i in range(len(bounds) - 1)]
+    return _pack([s for s in sections if s], size, joiner="\n\n")
+
+
+STRATEGIES = ("fixed", "sentence", "paragraph", "heading")
 
 
 def chunk(text: str, strategy: str, size: int, overlap: int = 0) -> list[str]:
@@ -113,6 +135,8 @@ def chunk(text: str, strategy: str, size: int, overlap: int = 0) -> list[str]:
         return sentence_chunks(text, size)
     if strategy == "paragraph":
         return paragraph_chunks(text, size)
+    if strategy == "heading":
+        return heading_chunks(text, size)
     raise ValueError(f"unknown strategy {strategy!r}; choose from {STRATEGIES}")
 
 

@@ -5,7 +5,7 @@ Compare text-chunking strategies **before** you embed — with numbers, not vibe
 Chunk size and overlap quietly decide RAG quality: chunks that are too large
 dilute retrieval, chunks that are too small lose context, and overlap repeats
 text that you pay to embed. This dependency-free Python tool splits a document
-three ways and reports the trade-offs.
+four ways and reports the trade-offs.
 
 ## Strategies
 
@@ -14,6 +14,7 @@ three ways and reports the trade-offs.
 | `fixed` | Sliding character window with overlap (the usual baseline) |
 | `sentence` | Packs whole sentences up to a character budget |
 | `paragraph` | Packs whole paragraphs; splits only oversized ones |
+| `heading` | Packs whole Markdown sections, heading kept with its text (falls back to `paragraph` when there are no headings) |
 
 ## Usage
 
