@@ -5,7 +5,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from chunk_lab import chunk, compare, fixed_chunks, paragraph_chunks, sentence_chunks
+from chunk_lab import chunk, compare, fixed_chunks, heading_chunks, paragraph_chunks, sentence_chunks
 
 TEXT = (
     "Retrieval quality depends on chunking. Small chunks lose context. "
@@ -52,7 +52,7 @@ def test_paragraph_chunks_keep_paragraphs_together_when_they_fit():
 
 def test_compare_reports_all_strategies_and_duplication():
     rows = {r.strategy: r for r in compare(TEXT, size=100, overlap=20)}
-    assert set(rows) == {"fixed", "sentence", "paragraph"}
+    assert set(rows) == {"fixed", "sentence", "paragraph", "heading"}
     assert rows["fixed"].duplication_ratio > 1.0  # overlap repeats text
     assert rows["sentence"].duplication_ratio <= 1.0
     assert all(r.chunks >= 1 and r.max_chars <= 100 for r in rows.values())
@@ -61,3 +61,30 @@ def test_compare_reports_all_strategies_and_duplication():
 def test_unknown_strategy_raises():
     with pytest.raises(ValueError):
         chunk(TEXT, "magic", 100)
+
+
+MARKDOWN = (
+    "Intro before any heading.\n\n"
+    "# Setup\nInstall the package and set your API key.\n\n"
+    "## Usage\nRun the command with a file path.\n\n"
+    "# Limits\nChunks never exceed the size budget."
+)
+
+
+def test_heading_chunks_keep_headings_with_their_section():
+    chunks = heading_chunks(MARKDOWN, size=60)
+    assert all(len(c) <= 60 for c in chunks)
+    setup = [c for c in chunks if "# Setup" in c]
+    assert setup and "Install the package" in setup[0]
+    assert any(c.startswith("Intro before") for c in chunks)
+
+
+def test_heading_chunks_fall_back_to_paragraphs_without_headings():
+    assert heading_chunks(TEXT, size=500) == paragraph_chunks(TEXT, size=500)
+
+
+def test_heading_chunks_split_oversized_section():
+    chunks = heading_chunks("# Big\n" + "word " * 100, size=80)
+    assert len(chunks) > 1
+    assert all(len(c) <= 80 for c in chunks)
+    assert chunks[0].startswith("# Big")
