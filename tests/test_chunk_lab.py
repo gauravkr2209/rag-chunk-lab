@@ -5,7 +5,16 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from chunk_lab import chunk, compare, fixed_chunks, heading_chunks, paragraph_chunks, sentence_chunks
+from chunk_lab import (
+    chunk,
+    compare,
+    fixed_chunks,
+    heading_chunks,
+    main,
+    paragraph_chunks,
+    sentence_chunks,
+    stats_for,
+)
 
 TEXT = (
     "Retrieval quality depends on chunking. Small chunks lose context. "
@@ -88,3 +97,24 @@ def test_heading_chunks_split_oversized_section():
     assert len(chunks) > 1
     assert all(len(c) <= 80 for c in chunks)
     assert chunks[0].startswith("# Big")
+
+
+def test_stats_estimate_tokens_and_count_tiny_chunks():
+    rows = stats_for("fixed", ["x" * 100, "y" * 10], source_chars=110, size=100)
+    assert rows.est_tokens == 28  # ceil(110 / 4)
+    assert rows.tiny_chunks == 1  # 10 < 25% of 100
+
+
+def test_stats_empty_chunks_have_no_tiny_or_tokens():
+    rows = stats_for("fixed", [], source_chars=0, size=100)
+    assert rows.est_tokens == 0
+    assert rows.tiny_chunks == 0
+
+
+def test_show_prints_actual_chunks(tmp_path, capsys):
+    doc = tmp_path / "doc.txt"
+    doc.write_text(TEXT, encoding="utf-8")
+    assert main([str(doc), "--size", "80", "--show", "sentence"]) == 0
+    out = capsys.readouterr().out
+    assert "--- sentence chunk 1" in out
+    assert "Retrieval quality depends on chunking." in out
