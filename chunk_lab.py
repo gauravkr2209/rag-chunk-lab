@@ -43,6 +43,8 @@ class ChunkStats:
     median_chars: float
     total_chars: int  # includes overlap duplication
     duplication_ratio: float  # total_chars / source_chars
+    est_tokens: int  # rough embedding cost: ceil(total_chars / 4)
+    tiny_chunks: int  # chunks under 25% of the size budget (thin context)
 
 
 def _validate(size: int, overlap: int) -> None:
@@ -140,7 +142,9 @@ def chunk(text: str, strategy: str, size: int, overlap: int = 0) -> list[str]:
     raise ValueError(f"unknown strategy {strategy!r}; choose from {STRATEGIES}")
 
 
-def stats_for(strategy: str, chunks: list[str], source_chars: int) -> ChunkStats:
+def stats_for(
+    strategy: str, chunks: list[str], source_chars: int, size: int = 400
+) -> ChunkStats:
     lengths = [len(c) for c in chunks] or [0]
     total = sum(lengths)
     return ChunkStats(
@@ -152,12 +156,19 @@ def stats_for(strategy: str, chunks: list[str], source_chars: int) -> ChunkStats
         median_chars=round(statistics.median(lengths), 1),
         total_chars=total,
         duplication_ratio=round(total / source_chars, 3) if source_chars else 0.0,
+        # ~4 chars/token is the usual English rule of thumb; label it an
+        # estimate everywhere it is shown, never a tokenizer count.
+        est_tokens=-(-total // 4),
+        tiny_chunks=sum(1 for n in lengths if chunks and n < size / 4),
     )
 
 
 def compare(text: str, size: int = 400, overlap: int = 80) -> list[ChunkStats]:
     source_chars = len(text.strip())
-    return [stats_for(s, chunk(text, s, size, overlap), source_chars) for s in STRATEGIES]
+    return [
+        stats_for(s, chunk(text, s, size, overlap), source_chars, size)
+        for s in STRATEGIES
+    ]
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -166,6 +177,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--size", type=int, default=400, help="max chunk chars (default 400)")
     parser.add_argument("--overlap", type=int, default=80, help="fixed-strategy overlap (default 80)")
     parser.add_argument("--json", action="store_true", help="emit JSON instead of a table")
+    parser.add_argument(
+        "--show",
+        choices=STRATEGIES,
+        help="print the actual chunks for one strategy instead of the table",
+    )
     args = parser.parse_args(argv)
 
     text = Path(args.file).read_text(encoding="utf-8")
@@ -173,6 +189,14 @@ def main(argv: list[str] | None = None) -> int:
         print("error: file is empty", file=sys.stderr)
         return 2
     try:
+        if args.show:
+            # Overlap only applies to `fixed`; don't let the default overlap
+            # reject a small --size for the other strategies.
+            overlap = args.overlap if args.show == "fixed" else 0
+            for i, piece in enumerate(chunk(text, args.show, args.size, overlap), 1):
+                print(f"--- {args.show} chunk {i} ({len(piece)} chars) ---")
+                print(piece)
+            return 0
         rows = compare(text, size=args.size, overlap=args.overlap)
     except ValueError as exc:
         print(f"error: {exc}", file=sys.stderr)
@@ -181,13 +205,21 @@ def main(argv: list[str] | None = None) -> int:
     if args.json:
         print(json.dumps([asdict(r) for r in rows], indent=2))
     else:
-        print(f"{'strategy':<10} {'chunks':>6} {'min':>5} {'mean':>7} {'median':>7} {'max':>5} {'dup':>6}")
+        print(
+            f"{'strategy':<10} {'chunks':>6} {'min':>5} {'mean':>7} {'median':>7} "
+            f"{'max':>5} {'dup':>6} {'~tokens':>8} {'tiny':>5}"
+        )
         for r in rows:
             print(
                 f"{r.strategy:<10} {r.chunks:>6} {r.min_chars:>5} {r.mean_chars:>7} "
-                f"{r.median_chars:>7} {r.max_chars:>5} {r.duplication_ratio:>6}"
+                f"{r.median_chars:>7} {r.max_chars:>5} {r.duplication_ratio:>6} "
+                f"{r.est_tokens:>8} {r.tiny_chunks:>5}"
             )
-        print("\ndup = total chunk chars / source chars (>1 means overlap duplication).")
+        print(
+            "\ndup = total chunk chars / source chars (>1 means overlap duplication)."
+            "\n~tokens = rough embedding cost at ~4 chars/token (estimate, not a tokenizer)."
+            "\ntiny = chunks under 25% of the size budget — thin context per hit."
+        )
     return 0
 
 

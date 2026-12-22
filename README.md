@@ -21,15 +21,17 @@ four ways and reports the trade-offs.
 ```bash
 python chunk_lab.py examples/sample.txt --size 400 --overlap 80
 python chunk_lab.py notes.md --size 800 --json
+python chunk_lab.py notes.md --size 400 --show heading  # print the actual chunks
 ```
 
 Example output:
 
 ```text
-strategy   chunks   min    mean  median   max    dup
-fixed           6    89   348.2   400.0   400  1.237
-sentence        5   242   336.2     372   374  0.995
-paragraph       7   103   239.9     282   315  0.994
+strategy   chunks   min    mean  median   max    dup  ~tokens  tiny
+fixed           6    89   348.2   400.0   400  1.237      523     1
+sentence        5   242   336.2     372   374  0.995      421     0
+paragraph       7   103   239.9     282   315  0.994      420     0
+heading         7   103   239.9     282   315  0.994      420     0
 ```
 
 `dup` is total chunk characters ÷ source characters. Above `1.0` means overlap
@@ -41,6 +43,10 @@ duplication — extra embedding tokens for the same text.
   retrieval sees very different amounts of context per hit.
 - **chunks** — more chunks means more vectors to store and search.
 - **dup** — the hidden cost of overlap.
+- **~tokens** — rough embedding cost at ~4 chars/token (an estimate, not a
+  tokenizer count); overlap shows up here as extra tokens you pay for.
+- **tiny** — chunks under 25% of the size budget: hits with thin context.
+  `--show <strategy>` prints the actual chunks when a number looks off.
 
 ## Tests
 
