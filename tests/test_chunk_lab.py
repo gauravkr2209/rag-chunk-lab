@@ -118,3 +118,15 @@ def test_show_prints_actual_chunks(tmp_path, capsys):
     out = capsys.readouterr().out
     assert "--- sentence chunk 1" in out
     assert "Retrieval quality depends on chunking." in out
+
+
+def test_clean_end_ratio_rewards_sentence_boundaries():
+    rows = {r.strategy: r for r in compare(TEXT, size=80, overlap=20)}
+    assert rows["sentence"].clean_end_ratio == 1.0
+    assert rows["fixed"].clean_end_ratio < 1.0  # window cuts mid-sentence
+
+
+def test_clean_end_accepts_closing_quote_and_rejects_fragments():
+    rows = stats_for("sentence", ['She said "ship it."', "a fragment with no end"], 40, 100)
+    assert rows.clean_end_ratio == 0.5
+    assert stats_for("fixed", [], source_chars=0, size=100).clean_end_ratio == 0.0
