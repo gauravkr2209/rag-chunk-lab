@@ -45,6 +45,7 @@ class ChunkStats:
     duplication_ratio: float  # total_chars / source_chars
     est_tokens: int  # rough embedding cost: ceil(total_chars / 4)
     tiny_chunks: int  # chunks under 25% of the size budget (thin context)
+    clean_end_ratio: float  # share of chunks ending at a sentence boundary
 
 
 def _validate(size: int, overlap: int) -> None:
@@ -142,6 +143,20 @@ def chunk(text: str, strategy: str, size: int, overlap: int = 0) -> list[str]:
     raise ValueError(f"unknown strategy {strategy!r}; choose from {STRATEGIES}")
 
 
+_CLEAN_END_RE = re.compile(r"""[.!?…]["'’”)]*$""")
+
+
+def _ends_clean(chunk_text: str) -> bool:
+    """True when a chunk ends at a sentence boundary, not mid-sentence.
+
+    Terminal punctuation counts, optionally followed by a closing quote
+    or bracket (``...she said."``). A chunk cut mid-word or mid-sentence
+    forces the retriever to match on a fragment, so this is the boundary
+    quality the size numbers alone do not show.
+    """
+    return bool(_CLEAN_END_RE.search(chunk_text.strip()))
+
+
 def stats_for(
     strategy: str, chunks: list[str], source_chars: int, size: int = 400
 ) -> ChunkStats:
@@ -160,6 +175,11 @@ def stats_for(
         # estimate everywhere it is shown, never a tokenizer count.
         est_tokens=-(-total // 4),
         tiny_chunks=sum(1 for n in lengths if chunks and n < size / 4),
+        clean_end_ratio=(
+            round(sum(1 for c in chunks if _ends_clean(c)) / len(chunks), 3)
+            if chunks
+            else 0.0
+        ),
     )
 
 
@@ -207,18 +227,19 @@ def main(argv: list[str] | None = None) -> int:
     else:
         print(
             f"{'strategy':<10} {'chunks':>6} {'min':>5} {'mean':>7} {'median':>7} "
-            f"{'max':>5} {'dup':>6} {'~tokens':>8} {'tiny':>5}"
+            f"{'max':>5} {'dup':>6} {'~tokens':>8} {'tiny':>5} {'clean':>6}"
         )
         for r in rows:
             print(
                 f"{r.strategy:<10} {r.chunks:>6} {r.min_chars:>5} {r.mean_chars:>7} "
                 f"{r.median_chars:>7} {r.max_chars:>5} {r.duplication_ratio:>6} "
-                f"{r.est_tokens:>8} {r.tiny_chunks:>5}"
+                f"{r.est_tokens:>8} {r.tiny_chunks:>5} {r.clean_end_ratio:>6.0%}"
             )
         print(
             "\ndup = total chunk chars / source chars (>1 means overlap duplication)."
             "\n~tokens = rough embedding cost at ~4 chars/token (estimate, not a tokenizer)."
             "\ntiny = chunks under 25% of the size budget — thin context per hit."
+            "\nclean = share of chunks ending at a sentence boundary (not mid-sentence)."
         )
     return 0
 
