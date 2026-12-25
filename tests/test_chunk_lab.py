@@ -1,3 +1,4 @@
+import json
 import sys
 from pathlib import Path
 
@@ -8,10 +9,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from chunk_lab import (
     chunk,
     compare,
+    export_records,
     fixed_chunks,
     heading_chunks,
     main,
     paragraph_chunks,
+    recursive_chunks,
     sentence_chunks,
     stats_for,
 )
@@ -61,7 +64,7 @@ def test_paragraph_chunks_keep_paragraphs_together_when_they_fit():
 
 def test_compare_reports_all_strategies_and_duplication():
     rows = {r.strategy: r for r in compare(TEXT, size=100, overlap=20)}
-    assert set(rows) == {"fixed", "sentence", "paragraph", "heading"}
+    assert set(rows) == {"fixed", "sentence", "paragraph", "heading", "recursive"}
     assert rows["fixed"].duplication_ratio > 1.0  # overlap repeats text
     assert rows["sentence"].duplication_ratio <= 1.0
     assert all(r.chunks >= 1 and r.max_chars <= 100 for r in rows.values())
@@ -130,3 +133,51 @@ def test_clean_end_accepts_closing_quote_and_rejects_fragments():
     rows = stats_for("sentence", ['She said "ship it."', "a fragment with no end"], 40, 100)
     assert rows.clean_end_ratio == 0.5
     assert stats_for("fixed", [], source_chars=0, size=100).clean_end_ratio == 0.0
+
+
+def test_recursive_respects_size_and_keeps_sentences_whole():
+    chunks = recursive_chunks(TEXT, size=80)
+    assert chunks
+    assert all(len(c) <= 80 for c in chunks)
+    assert any("Retrieval quality depends on chunking." in c for c in chunks)
+    assert chunk(TEXT, "recursive", 80) == chunks
+
+
+def test_recursive_prefers_line_boundaries_over_sentence_splits():
+    # No paragraph break and no sentence punctuation: an oversized block
+    # should degrade to line boundaries, keeping each list item intact,
+    # where paragraph/sentence packing would fall through to word packing.
+    text = "- alpha item one\n- beta item two\n- gamma item three"
+    chunks = recursive_chunks(text, size=34)
+    assert chunks == ["- alpha item one\n- beta item two", "- gamma item three"]
+
+
+def test_recursive_hard_splits_a_word_longer_than_size():
+    chunks = recursive_chunks("x" * 250, size=100)
+    assert [len(c) for c in chunks] == [100, 100, 50]
+    assert recursive_chunks("   \n ", size=100) == []
+
+
+def test_export_records_are_stable_and_embedding_ready():
+    records = export_records(TEXT, "sentence", size=80, source="notes.md")
+    assert records
+    assert [r["index"] for r in records] == list(range(len(records)))
+    # Stable ids: re-exporting the same document upserts, never duplicates.
+    assert [r["id"] for r in records] == [
+        f"notes.md:sentence:{i}" for i in range(len(records))
+    ]
+    assert export_records(TEXT, "sentence", size=80, source="notes.md") == records
+    for r in records:
+        assert r["chars"] == len(r["text"]) <= 80
+        assert r["est_tokens"] == -(-r["chars"] // 4)
+    assert export_records("   ", "fixed", size=80) == []
+
+
+def test_export_cli_emits_one_json_record_per_line(tmp_path, capsys):
+    doc = tmp_path / "doc.txt"
+    doc.write_text(TEXT, encoding="utf-8")
+    assert main([str(doc), "--size", "80", "--export", "recursive"]) == 0
+    lines = capsys.readouterr().out.strip().splitlines()
+    records = [json.loads(line) for line in lines]  # every line is valid JSON
+    assert records[0]["id"] == "doc.txt:recursive:0"
+    assert all(r["strategy"] == "recursive" and r["text"] for r in records)
