@@ -5,7 +5,7 @@ Compare text-chunking strategies **before** you embed — with numbers, not vibe
 Chunk size and overlap quietly decide RAG quality: chunks that are too large
 dilute retrieval, chunks that are too small lose context, and overlap repeats
 text that you pay to embed. This dependency-free Python tool splits a document
-four ways and reports the trade-offs.
+five ways and reports the trade-offs.
 
 ## Strategies
 
@@ -15,6 +15,7 @@ four ways and reports the trade-offs.
 | `sentence` | Packs whole sentences up to a character budget |
 | `paragraph` | Packs whole paragraphs; splits only oversized ones |
 | `heading` | Packs whole Markdown sections, heading kept with its text (falls back to `paragraph` when there are no headings) |
+| `recursive` | Tries paragraph, line, sentence, then word boundaries in order, recursing into any piece still over budget — the separator hierarchy most RAG frameworks ship as their default splitter |
 
 ## Usage
 
@@ -22,7 +23,13 @@ four ways and reports the trade-offs.
 python chunk_lab.py examples/sample.txt --size 400 --overlap 80
 python chunk_lab.py notes.md --size 800 --json
 python chunk_lab.py notes.md --size 400 --show heading  # print the actual chunks
+python chunk_lab.py notes.md --size 400 --export recursive > chunks.jsonl
 ```
+
+`--export` emits the winning strategy's chunks as JSONL, one record per
+chunk (`id`, `source`, `strategy`, `index`, `chars`, `est_tokens`, `text`),
+ready to hand to an embedder. Ids are stable (`notes.md:recursive:0`), so
+re-running the export upserts the same vectors instead of duplicating them.
 
 Example output:
 
@@ -32,6 +39,7 @@ fixed           6    89   348.2   400.0   400  1.237      523     1    17%
 sentence        5   242   336.2     372   374  0.995      421     0   100%
 paragraph       7   103   239.9     282   315  0.994      420     0   100%
 heading         7   103   239.9     282   315  0.994      420     0   100%
+recursive       7   103   239.9     282   315  0.994      420     0   100%
 ```
 
 `dup` is total chunk characters ÷ source characters. Above `1.0` means overlap

@@ -2,7 +2,7 @@
 
 Chunk size and overlap quietly decide RAG quality: chunks that are too
 large dilute retrieval, chunks that are too small lose context. This
-dependency-free tool splits a document three ways and reports the
+dependency-free tool splits a document five ways and reports the
 trade-offs so you can pick settings with evidence, not vibes.
 
 Strategies
@@ -11,6 +11,9 @@ fixed     : sliding character window with overlap (the baseline).
 sentence  : pack whole sentences up to a character budget.
 paragraph : pack whole paragraphs, splitting only oversized ones.
 heading   : pack whole Markdown sections, keeping each heading with its text.
+recursive : try paragraph, line, sentence, then word boundaries in order,
+            recursing into any piece still over budget (the separator
+            hierarchy most RAG frameworks ship as their default splitter).
 
 Usage
 -----
@@ -128,7 +131,67 @@ def heading_chunks(text: str, size: int) -> list[str]:
     return _pack([s for s in sections if s], size, joiner="\n\n")
 
 
-STRATEGIES = ("fixed", "sentence", "paragraph", "heading")
+# Coarsest boundary first. Sentence separators keep the punctuation with
+# the sentence it ends; the empty separator is the hard split of last resort.
+_SEPARATORS = ("\n\n", "\n", ". ", "? ", "! ", " ", "")
+
+
+def _split_on(text: str, separator: str) -> list[str]:
+    if separator in (". ", "? ", "! "):
+        parts = text.split(separator)
+        return [p + separator[0] for p in parts[:-1]] + parts[-1:]
+    return text.split(separator)
+
+
+def _recursive(text: str, size: int, separators: tuple[str, ...]) -> list[str]:
+    text = text.strip()
+    if not text:
+        return []
+    if len(text) <= size:
+        return [text]
+    separator, rest = separators[0], separators[1:]
+    if separator == "":
+        return fixed_chunks(text, size, overlap=0)
+    if separator not in text:
+        return _recursive(text, size, rest)
+    joiner = separator if separator in ("\n\n", "\n") else " "
+    chunks: list[str] = []
+    current = ""
+    for piece in _split_on(text, separator):
+        piece = piece.strip()
+        if not piece:
+            continue
+        if len(piece) > size:  # still oversized: try the next boundary down
+            if current:
+                chunks.append(current)
+                current = ""
+            chunks.extend(_recursive(piece, size, rest))
+            continue
+        candidate = f"{current}{joiner}{piece}" if current else piece
+        if len(candidate) <= size:
+            current = candidate
+        else:
+            chunks.append(current)
+            current = piece
+    if current:
+        chunks.append(current)
+    return chunks
+
+
+def recursive_chunks(text: str, size: int) -> list[str]:
+    """Split on the coarsest boundary that fits, recursing when it does not.
+
+    Paragraph breaks are preferred, then line breaks, sentence ends and
+    finally spaces; a single word longer than `size` is hard-split. Unlike
+    `paragraph`, an oversized paragraph degrades one boundary at a time
+    instead of jumping straight to sentences, so list items and line-broken
+    text keep their structure.
+    """
+    _validate(size, 0)
+    return _recursive(text, size, _SEPARATORS)
+
+
+STRATEGIES = ("fixed", "sentence", "paragraph", "heading", "recursive")
 
 
 def chunk(text: str, strategy: str, size: int, overlap: int = 0) -> list[str]:
@@ -140,6 +203,8 @@ def chunk(text: str, strategy: str, size: int, overlap: int = 0) -> list[str]:
         return paragraph_chunks(text, size)
     if strategy == "heading":
         return heading_chunks(text, size)
+    if strategy == "recursive":
+        return recursive_chunks(text, size)
     raise ValueError(f"unknown strategy {strategy!r}; choose from {STRATEGIES}")
 
 
@@ -183,6 +248,35 @@ def stats_for(
     )
 
 
+def export_records(
+    text: str,
+    strategy: str,
+    size: int = 400,
+    overlap: int = 0,
+    source: str = "document",
+) -> list[dict]:
+    """Chunks as embedding-ready records, one dict per chunk.
+
+    Comparing strategies is only half the job: once a strategy wins, its
+    chunks still have to reach an embedder. Each record carries a stable
+    id (``source:strategy:index``) so re-running the export upserts the
+    same vectors instead of duplicating them, plus the char/token size
+    so a pipeline can budget before it pays to embed.
+    """
+    return [
+        {
+            "id": f"{source}:{strategy}:{i}",
+            "source": source,
+            "strategy": strategy,
+            "index": i,
+            "chars": len(piece),
+            "est_tokens": -(-len(piece) // 4),
+            "text": piece,
+        }
+        for i, piece in enumerate(chunk(text, strategy, size, overlap))
+    ]
+
+
 def compare(text: str, size: int = 400, overlap: int = 80) -> list[ChunkStats]:
     source_chars = len(text.strip())
     return [
@@ -197,10 +291,16 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--size", type=int, default=400, help="max chunk chars (default 400)")
     parser.add_argument("--overlap", type=int, default=80, help="fixed-strategy overlap (default 80)")
     parser.add_argument("--json", action="store_true", help="emit JSON instead of a table")
-    parser.add_argument(
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument(
         "--show",
         choices=STRATEGIES,
         help="print the actual chunks for one strategy instead of the table",
+    )
+    mode.add_argument(
+        "--export",
+        choices=STRATEGIES,
+        help="emit one strategy's chunks as JSONL records ready to embed",
     )
     args = parser.parse_args(argv)
 
@@ -216,6 +316,13 @@ def main(argv: list[str] | None = None) -> int:
             for i, piece in enumerate(chunk(text, args.show, args.size, overlap), 1):
                 print(f"--- {args.show} chunk {i} ({len(piece)} chars) ---")
                 print(piece)
+            return 0
+        if args.export:
+            overlap = args.overlap if args.export == "fixed" else 0
+            for record in export_records(
+                text, args.export, args.size, overlap, source=Path(args.file).name
+            ):
+                print(json.dumps(record, ensure_ascii=False))
             return 0
         rows = compare(text, size=args.size, overlap=args.overlap)
     except ValueError as exc:
