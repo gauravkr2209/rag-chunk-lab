@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import re
 import statistics
 import sys
@@ -277,6 +278,72 @@ def export_records(
     ]
 
 
+_WORD_RE = re.compile(r"[a-z0-9]+")
+
+
+def _tokens(text: str) -> list[str]:
+    return _WORD_RE.findall(text.lower())
+
+
+def bm25_scores(query: str, chunks: list[str]) -> list[float]:
+    """BM25 score of every chunk for ``query`` (higher retrieves first).
+
+    Size statistics say what a strategy costs; they do not say whether
+    the chunk holding the answer actually wins retrieval. BM25 is the
+    classic keyword baseline a hybrid RAG stack still runs beside
+    vectors, so scoring each strategy's chunks with it is a cheap,
+    dependency-free probe: if the answer-bearing chunk does not rank
+    first here, the chunking -- not the embedder -- is the first suspect.
+    """
+    query_terms = _tokens(query)
+    if not query_terms or not chunks:
+        return [0.0] * len(chunks)
+    docs = [_tokens(c) for c in chunks]
+    avg_len = sum(len(d) for d in docs) / len(docs) or 1.0
+    k1, b = 1.5, 0.75
+    scores = []
+    for doc in docs:
+        score = 0.0
+        for term in set(query_terms):
+            tf = doc.count(term)
+            if not tf:
+                continue
+            df = sum(1 for d in docs if term in d)
+            idf = math.log(1 + (len(docs) - df + 0.5) / (df + 0.5))
+            denom = tf + k1 * (1 - b + b * len(doc) / avg_len)
+            score += idf * tf * (k1 + 1) / denom
+        scores.append(round(score, 4))
+    return scores
+
+
+def query_probe(text: str, query: str, size: int = 400, overlap: int = 80) -> list[dict]:
+    """Per strategy: does the best chunk for ``query`` stand out?
+
+    ``margin`` is top score minus runner-up: a strategy whose winner
+    barely beats the rest is one paraphrase away from retrieving the
+    wrong chunk, however tidy its size statistics look.
+    """
+    # A small --size with the default overlap should still probe, not error.
+    overlap = min(overlap, size - 1) if size > 1 else 0
+    rows = []
+    for strategy in STRATEGIES:
+        chunks = chunk(text, strategy, size, overlap if strategy == "fixed" else 0)
+        scores = bm25_scores(query, chunks)
+        ranked = sorted(range(len(chunks)), key=lambda i: scores[i], reverse=True)
+        top = ranked[0] if ranked else None
+        runner_up = scores[ranked[1]] if len(ranked) > 1 else 0.0
+        rows.append({
+            "strategy": strategy,
+            "chunks": len(chunks),
+            "top_index": top,
+            "top_score": scores[top] if top is not None else 0.0,
+            "margin": round((scores[top] - runner_up) if top is not None else 0.0, 4),
+            "top_preview": " ".join(chunks[top].split())[:100] if top is not None else "",
+        })
+    return rows
+
+
+
 def compare(text: str, size: int = 400, overlap: int = 80) -> list[ChunkStats]:
     source_chars = len(text.strip())
     return [
@@ -298,6 +365,11 @@ def main(argv: list[str] | None = None) -> int:
         help="print the actual chunks for one strategy instead of the table",
     )
     mode.add_argument(
+        "--query",
+        metavar="TEXT",
+        help="probe retrieval: BM25-rank each strategy's chunks for this query",
+    )
+    mode.add_argument(
         "--export",
         choices=STRATEGIES,
         help="emit one strategy's chunks as JSONL records ready to embed",
@@ -316,6 +388,22 @@ def main(argv: list[str] | None = None) -> int:
             for i, piece in enumerate(chunk(text, args.show, args.size, overlap), 1):
                 print(f"--- {args.show} chunk {i} ({len(piece)} chars) ---")
                 print(piece)
+            return 0
+        if args.query:
+            rows = query_probe(text, args.query, args.size, args.overlap)
+            if args.json:
+                print(json.dumps(rows, indent=2))
+            else:
+                for r in rows:
+                    print(
+                        f"{r['strategy']:<10} top chunk {r['top_index']} "
+                        f"score {r['top_score']:.3f} margin {r['margin']:.3f}  "
+                        f"{r['top_preview']}"
+                    )
+                print(
+                    "\nmargin = top BM25 score minus runner-up; a thin margin "
+                    "means retrieval is fragile for this query."
+                )
             return 0
         if args.export:
             overlap = args.overlap if args.export == "fixed" else 0

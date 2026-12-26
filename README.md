@@ -24,6 +24,7 @@ python chunk_lab.py examples/sample.txt --size 400 --overlap 80
 python chunk_lab.py notes.md --size 800 --json
 python chunk_lab.py notes.md --size 400 --show heading  # print the actual chunks
 python chunk_lab.py notes.md --size 400 --export recursive > chunks.jsonl
+python chunk_lab.py notes.md --size 400 --query "why does overlap cost tokens?"
 ```
 
 `--export` emits the winning strategy's chunks as JSONL, one record per
@@ -44,6 +45,12 @@ recursive       7   103   239.9     282   315  0.994      420     0   100%
 
 `dup` is total chunk characters ÷ source characters. Above `1.0` means overlap
 duplication — extra embedding tokens for the same text.
+
+`--query` probes retrieval itself: it BM25-ranks each strategy's chunks
+for your question and reports the winning chunk, its score, and the
+**margin** over the runner-up. Size statistics say what a strategy costs;
+the margin says whether the answer-bearing chunk actually stands out, or
+is one paraphrase away from losing to the wrong chunk.
 
 ## What to look at
 
