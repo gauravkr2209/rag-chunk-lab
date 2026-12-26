@@ -7,6 +7,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from chunk_lab import (
+    bm25_scores,
     chunk,
     compare,
     export_records,
@@ -14,6 +15,7 @@ from chunk_lab import (
     heading_chunks,
     main,
     paragraph_chunks,
+    query_probe,
     recursive_chunks,
     sentence_chunks,
     stats_for,
@@ -181,3 +183,40 @@ def test_export_cli_emits_one_json_record_per_line(tmp_path, capsys):
     records = [json.loads(line) for line in lines]  # every line is valid JSON
     assert records[0]["id"] == "doc.txt:recursive:0"
     assert all(r["strategy"] == "recursive" and r["text"] for r in records)
+
+
+def test_bm25_ranks_the_answer_bearing_chunk_first():
+    chunks = [
+        "Chunking splits a document into pieces for embedding.",
+        "Overlap repeats text so boundary answers appear whole.",
+        "Vectors are stored in an index and searched at question time.",
+    ]
+    scores = bm25_scores("why does overlap repeat text at a boundary?", chunks)
+    assert scores.index(max(scores)) == 1
+    assert scores[1] > scores[0] > 0 or scores[1] > scores[2]
+
+
+def test_bm25_is_zero_without_overlap_or_chunks():
+    assert bm25_scores("quantum tunnelling", ["plain prose here"]) == [0.0]
+    assert bm25_scores("", ["anything"]) == [0.0]
+    assert bm25_scores("anything", []) == []
+
+
+def test_query_probe_reports_a_winner_and_margin_per_strategy():
+    rows = query_probe(TEXT, "overlap duplication embedding tokens", size=80, overlap=20)
+    assert [r["strategy"] for r in rows] == [
+        "fixed", "sentence", "paragraph", "heading", "recursive"
+    ]
+    for r in rows:
+        assert r["top_score"] > 0
+        assert 0 <= r["top_index"] < r["chunks"]
+        assert r["margin"] >= 0
+        assert r["top_preview"]
+
+
+def test_query_cli_prints_probe(tmp_path, capsys):
+    doc = tmp_path / "doc.txt"
+    doc.write_text(TEXT, encoding="utf-8")
+    assert main([str(doc), "--size", "80", "--query", "overlap boundary"]) == 0
+    out = capsys.readouterr().out
+    assert "recursive" in out and "margin" in out
