@@ -220,3 +220,18 @@ def test_query_cli_prints_probe(tmp_path, capsys):
     assert main([str(doc), "--size", "80", "--query", "overlap boundary"]) == 0
     out = capsys.readouterr().out
     assert "recursive" in out and "margin" in out
+
+
+def test_export_content_hash_detects_only_changed_chunks():
+    import hashlib
+
+    before = export_records(TEXT, "paragraph", size=150, source="notes.md")
+    for r in before:
+        assert r["content_hash"] == hashlib.sha256(r["text"].encode("utf-8")).hexdigest()
+    # Editing the second paragraph must leave the first chunk's hash
+    # untouched, so a re-export only re-embeds what actually changed.
+    edited = TEXT.replace("measure it before you ship", "measure it before you embed")
+    after = export_records(edited, "paragraph", size=150, source="notes.md")
+    assert [r["id"] for r in after] == [r["id"] for r in before]
+    assert after[0]["content_hash"] == before[0]["content_hash"]
+    assert after[-1]["content_hash"] != before[-1]["content_hash"]
