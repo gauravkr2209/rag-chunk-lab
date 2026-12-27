@@ -24,6 +24,7 @@ Usage
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import math
 import re
@@ -262,7 +263,11 @@ def export_records(
     chunks still have to reach an embedder. Each record carries a stable
     id (``source:strategy:index``) so re-running the export upserts the
     same vectors instead of duplicating them, plus the char/token size
-    so a pipeline can budget before it pays to embed.
+    so a pipeline can budget before it pays to embed. ``content_hash``
+    (SHA-256 of the chunk text) is the change detector beside the stable
+    id: on re-export, a record whose id and hash both match what is
+    already indexed needs no re-embedding, so editing one paragraph of
+    a document only re-embeds the chunks that actually changed.
     """
     return [
         {
@@ -272,6 +277,7 @@ def export_records(
             "index": i,
             "chars": len(piece),
             "est_tokens": -(-len(piece) // 4),
+            "content_hash": hashlib.sha256(piece.encode("utf-8")).hexdigest(),
             "text": piece,
         }
         for i, piece in enumerate(chunk(text, strategy, size, overlap))

@@ -28,9 +28,13 @@ python chunk_lab.py notes.md --size 400 --query "why does overlap cost tokens?"
 ```
 
 `--export` emits the winning strategy's chunks as JSONL, one record per
-chunk (`id`, `source`, `strategy`, `index`, `chars`, `est_tokens`, `text`),
-ready to hand to an embedder. Ids are stable (`notes.md:recursive:0`), so
-re-running the export upserts the same vectors instead of duplicating them.
+chunk (`id`, `source`, `strategy`, `index`, `chars`, `est_tokens`,
+`content_hash`, `text`), ready to hand to an embedder. Ids are stable
+(`notes.md:recursive:0`), so re-running the export upserts the same vectors
+instead of duplicating them; `content_hash` (SHA-256 of the chunk text) is
+the change detector beside the id — a record whose id and hash both match
+what is already indexed needs no re-embedding, so editing one paragraph
+only re-embeds the chunks that actually changed.
 
 Example output:
 
