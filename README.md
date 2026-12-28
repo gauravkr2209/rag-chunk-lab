@@ -25,6 +25,7 @@ python chunk_lab.py notes.md --size 800 --json
 python chunk_lab.py notes.md --size 400 --show heading  # print the actual chunks
 python chunk_lab.py notes.md --size 400 --export recursive > chunks.jsonl
 python chunk_lab.py notes.md --size 400 --query "why does overlap cost tokens?"
+python chunk_lab.py chunks-v2.jsonl --diff-export chunks-v1.jsonl
 ```
 
 `--export` emits the winning strategy's chunks as JSONL, one record per
@@ -35,6 +36,14 @@ instead of duplicating them; `content_hash` (SHA-256 of the chunk text) is
 the change detector beside the id — a record whose id and hash both match
 what is already indexed needs no re-embedding, so editing one paragraph
 only re-embeds the chunks that actually changed.
+
+`--diff-export OLD.jsonl` makes that actionable: diff a fresh export
+against the previous one and it prints the smallest honest re-index
+plan — `upsert` for added/changed chunks, `delete` for ids that
+vanished, and a count of unchanged chunks skipped with the embedding
+tokens that skipping saves (`--json` for the machine-readable plan).
+Corrupt input (bad JSON, missing id/hash, duplicate ids) is rejected
+instead of silently producing a wrong plan.
 
 Example output:
 

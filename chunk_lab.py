@@ -350,6 +350,63 @@ def query_probe(text: str, query: str, size: int = 400, overlap: int = 80) -> li
 
 
 
+def load_export_records(lines) -> list[dict]:
+    """Parse `--export` JSONL back into records, rejecting corrupt input.
+
+    A diff is only trustworthy if both sides are well-formed: every line
+    must be a JSON object with a unique ``id`` and a ``content_hash``.
+    Duplicate ids would make upsert/delete ambiguous, so they are an
+    error rather than a silent last-one-wins.
+    """
+    records, seen = [], set()
+    for number, line in enumerate(lines, 1):
+        if not line.strip():
+            continue
+        try:
+            record = json.loads(line)
+        except json.JSONDecodeError as exc:
+            raise ValueError(f"line {number}: invalid JSON ({exc.msg})") from exc
+        if not isinstance(record, dict) or not record.get("id") or not record.get("content_hash"):
+            raise ValueError(f"line {number}: record needs an id and content_hash")
+        if record["id"] in seen:
+            raise ValueError(f"line {number}: duplicate id {record['id']!r}")
+        seen.add(record["id"])
+        records.append(record)
+    return records
+
+
+def diff_exports(old: list[dict], new: list[dict]) -> dict:
+    """Plan a re-index from two exports: upsert, delete, or skip each chunk.
+
+    Stable ids say *which* vector a chunk owns; ``content_hash`` says
+    whether its text changed. Together they turn a full re-embed into
+    the smallest honest update: added and changed records are upserted,
+    ids that vanished are deleted, and unchanged records are skipped --
+    ``tokens_saved`` is the embedding cost that skipping avoids. A chunk
+    that merely moved index gets a new id, so it shows as delete+upsert;
+    that is correct, because the vector it replaces lives under the old id.
+    """
+    old_by_id = {r["id"]: r for r in old}
+    new_by_id = {r["id"]: r for r in new}
+    upsert = [
+        r for r in new
+        if r["id"] not in old_by_id or old_by_id[r["id"]]["content_hash"] != r["content_hash"]
+    ]
+    unchanged = [
+        r["id"] for r in new
+        if r["id"] in old_by_id and old_by_id[r["id"]]["content_hash"] == r["content_hash"]
+    ]
+    return {
+        "upsert": upsert,
+        "delete": [r["id"] for r in old if r["id"] not in new_by_id],
+        "unchanged": unchanged,
+        "tokens_to_embed": sum(r.get("est_tokens", 0) for r in upsert),
+        "tokens_saved": sum(
+            new_by_id[i].get("est_tokens", 0) for i in unchanged
+        ),
+    }
+
+
 def compare(text: str, size: int = 400, overlap: int = 80) -> list[ChunkStats]:
     source_chars = len(text.strip())
     return [
@@ -380,7 +437,38 @@ def main(argv: list[str] | None = None) -> int:
         choices=STRATEGIES,
         help="emit one strategy's chunks as JSONL records ready to embed",
     )
+    mode.add_argument(
+        "--diff-export",
+        metavar="OLD.jsonl",
+        help="diff this export file against an older export: print the "
+        "upsert/delete/skip plan instead of re-embedding everything",
+    )
     args = parser.parse_args(argv)
+
+    if args.diff_export:
+        try:
+            new = load_export_records(Path(args.file).read_text(encoding="utf-8").splitlines())
+            old = load_export_records(
+                Path(args.diff_export).read_text(encoding="utf-8").splitlines()
+            )
+        except (OSError, ValueError) as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 2
+        plan = diff_exports(old, new)
+        if args.json:
+            print(json.dumps(plan, indent=2, ensure_ascii=False))
+        else:
+            for record in plan["upsert"]:
+                print(f"upsert    {record['id']}")
+            for record_id in plan["delete"]:
+                print(f"delete    {record_id}")
+            print(
+                f"\n{len(plan['upsert'])} to embed (~{plan['tokens_to_embed']} tokens), "
+                f"{len(plan['delete'])} to delete, "
+                f"{len(plan['unchanged'])} unchanged "
+                f"(~{plan['tokens_saved']} tokens saved by skipping them)."
+            )
+        return 0
 
     text = Path(args.file).read_text(encoding="utf-8")
     if not text.strip():
