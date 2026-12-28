@@ -10,9 +10,11 @@ from chunk_lab import (
     bm25_scores,
     chunk,
     compare,
+    diff_exports,
     export_records,
     fixed_chunks,
     heading_chunks,
+    load_export_records,
     main,
     paragraph_chunks,
     query_probe,
@@ -235,3 +237,56 @@ def test_export_content_hash_detects_only_changed_chunks():
     assert [r["id"] for r in after] == [r["id"] for r in before]
     assert after[0]["content_hash"] == before[0]["content_hash"]
     assert after[-1]["content_hash"] != before[-1]["content_hash"]
+
+
+def _record(record_id, text):
+    import hashlib
+
+    return {
+        "id": record_id,
+        "content_hash": hashlib.sha256(text.encode("utf-8")).hexdigest(),
+        "est_tokens": -(-len(text) // 4),
+        "text": text,
+    }
+
+
+def test_diff_exports_plans_minimal_reindex():
+    old = [_record("doc:0", "alpha text"), _record("doc:1", "beta text"), _record("doc:2", "gone")]
+    new = [_record("doc:0", "alpha text"), _record("doc:1", "beta edited"), _record("doc:3", "fresh")]
+    plan = diff_exports(old, new)
+    assert [r["id"] for r in plan["upsert"]] == ["doc:1", "doc:3"]  # changed + added
+    assert plan["delete"] == ["doc:2"]
+    assert plan["unchanged"] == ["doc:0"]
+    assert plan["tokens_saved"] == old[0]["est_tokens"] > 0
+    assert plan["tokens_to_embed"] == new[1]["est_tokens"] + new[2]["est_tokens"]
+    # Identical exports need no work at all.
+    same = diff_exports(old, old)
+    assert same["upsert"] == same["delete"] == []
+    assert same["unchanged"] == ["doc:0", "doc:1", "doc:2"]
+
+
+def test_load_export_records_rejects_corrupt_input():
+    good = json.dumps(_record("doc:0", "alpha"))
+    assert load_export_records([good, ""]) == [_record("doc:0", "alpha")]
+    with pytest.raises(ValueError, match="invalid JSON"):
+        load_export_records(["not json"])
+    with pytest.raises(ValueError, match="id and content_hash"):
+        load_export_records([json.dumps({"id": "doc:0"})])
+    with pytest.raises(ValueError, match="duplicate id"):
+        load_export_records([good, good])
+
+
+def test_diff_export_cli_prints_plan(tmp_path, capsys):
+    old_file, new_file = tmp_path / "old.jsonl", tmp_path / "new.jsonl"
+    old = export_records(TEXT, "paragraph", size=150, source="notes.md")
+    edited = TEXT.replace("measure it before you ship", "measure it before you embed")
+    new = export_records(edited, "paragraph", size=150, source="notes.md")
+    old_file.write_text("\n".join(json.dumps(r) for r in old), encoding="utf-8")
+    new_file.write_text("\n".join(json.dumps(r) for r in new), encoding="utf-8")
+    assert main([str(new_file), "--diff-export", str(old_file), "--json"]) == 0
+    plan = json.loads(capsys.readouterr().out)
+    # Only the edited chunk is re-embedded; the rest is skipped.
+    assert [r["id"] for r in plan["upsert"]] == [new[-1]["id"]]
+    assert plan["delete"] == []
+    assert len(plan["unchanged"]) == len(new) - 1
+    assert main([str(new_file), "--diff-export", str(tmp_path / "missing.jsonl")]) == 2
