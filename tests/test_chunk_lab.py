@@ -21,6 +21,7 @@ from chunk_lab import (
     recursive_chunks,
     sentence_chunks,
     stats_for,
+    validate_export,
 )
 
 TEXT = (
@@ -290,3 +291,41 @@ def test_diff_export_cli_prints_plan(tmp_path, capsys):
     assert plan["delete"] == []
     assert len(plan["unchanged"]) == len(new) - 1
     assert main([str(new_file), "--diff-export", str(tmp_path / "missing.jsonl")]) == 2
+
+
+def test_validate_export_catches_stale_hash_and_cost_drift():
+    records = export_records(TEXT, "paragraph", size=150, source="notes.md")
+    assert validate_export(records) == {
+        "records": len(records), "errors": [], "warnings": [], "ok": True,
+    }
+    # Hand-editing text without updating the hash would make --diff-export
+    # skip a changed chunk; the validator must name that record.
+    tampered = [dict(r) for r in records]
+    tampered[0]["text"] += " Edited after export."
+    report = validate_export(tampered)
+    assert not report["ok"]
+    assert any("content_hash does not match" in e for e in report["errors"])
+    assert any("chars=" in e for e in report["errors"])
+    # Duplicate text under a new id is a cost warning, not an error.
+    dupe = dict(records[0], id="notes.md:paragraph:99")
+    report = validate_export(records + [dupe])
+    assert report["ok"] and len(report["warnings"]) == 1
+    # Empty text can never embed usefully.
+    assert not validate_export([dict(records[0], text="  ")])["ok"]
+
+
+def test_check_export_cli_exit_codes(tmp_path, capsys):
+    export_file = tmp_path / "chunks.jsonl"
+    records = export_records(TEXT, "recursive", size=150, source="notes.md")
+    export_file.write_text(
+        "\n".join(json.dumps(r) for r in records), encoding="utf-8"
+    )
+    assert main([str(export_file), "--check-export"]) == 0
+    assert "ok" in capsys.readouterr().out
+    records[0]["content_hash"] = "0" * 64
+    export_file.write_text(
+        "\n".join(json.dumps(r) for r in records), encoding="utf-8"
+    )
+    assert main([str(export_file), "--check-export", "--json"]) == 1
+    assert json.loads(capsys.readouterr().out)["ok"] is False
+    assert main([str(tmp_path / "missing.jsonl"), "--check-export"]) == 2
