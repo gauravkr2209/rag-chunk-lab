@@ -26,6 +26,7 @@ python chunk_lab.py notes.md --size 400 --show heading  # print the actual chunk
 python chunk_lab.py notes.md --size 400 --export recursive > chunks.jsonl
 python chunk_lab.py notes.md --size 400 --query "why does overlap cost tokens?"
 python chunk_lab.py chunks-v2.jsonl --diff-export chunks-v1.jsonl
+python chunk_lab.py chunks.jsonl --check-export   # validate before embedding
 ```
 
 `--export` emits the winning strategy's chunks as JSONL, one record per
@@ -44,6 +45,15 @@ vanished, and a count of unchanged chunks skipped with the embedding
 tokens that skipping saves (`--json` for the machine-readable plan).
 Corrupt input (bad JSON, missing id/hash, duplicate ids) is rejected
 instead of silently producing a wrong plan.
+
+`--check-export` goes one step further and validates that each record
+still describes its own text: `content_hash`, `chars` and `est_tokens`
+must all match. A hand-edited or truncated export whose hash no longer
+matches its text would make `--diff-export` skip a chunk that actually
+changed, leaving a stale vector in the index — the check names that
+record and exits non-zero, so it can gate an embedding pipeline.
+Duplicate text under different ids is reported as a warning (it embeds
+fine; it just pays twice for one vector).
 
 Example output:
 

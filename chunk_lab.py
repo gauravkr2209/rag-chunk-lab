@@ -407,6 +407,43 @@ def diff_exports(old: list[dict], new: list[dict]) -> dict:
     }
 
 
+def validate_export(records: list[dict]) -> dict:
+    """Check an export is internally consistent before it reaches an embedder.
+
+    ``load_export_records`` proves the file parses; this proves the records
+    still describe their own text. A ``content_hash`` that no longer matches
+    ``text`` (hand-edited JSONL, a truncated copy, a merge gone wrong) would
+    make ``--diff-export`` skip a chunk that actually changed, silently
+    leaving a stale vector in the index. ``chars``/``est_tokens`` drift is
+    the same class of lie about cost. Duplicate text under different ids is
+    only a warning: it embeds fine, it just pays twice for one vector.
+    """
+    errors: list[str] = []
+    warnings: list[str] = []
+    seen_hashes: dict[str, str] = {}
+    for record in records:
+        rid = record.get("id", "<missing id>")
+        text = record.get("text")
+        if not isinstance(text, str) or not text.strip():
+            errors.append(f"{rid}: text is missing or empty")
+            continue
+        actual_hash = hashlib.sha256(text.encode("utf-8")).hexdigest()
+        if record.get("content_hash") != actual_hash:
+            errors.append(f"{rid}: content_hash does not match text")
+        if "chars" in record and record["chars"] != len(text):
+            errors.append(f"{rid}: chars={record['chars']} but text is {len(text)} chars")
+        if "est_tokens" in record and record["est_tokens"] != -(-len(text) // 4):
+            errors.append(f"{rid}: est_tokens={record['est_tokens']} does not match text length")
+        if actual_hash in seen_hashes:
+            warnings.append(
+                f"{rid}: same text as {seen_hashes[actual_hash]} — duplicate embedding cost"
+            )
+        else:
+            seen_hashes[actual_hash] = rid
+    return {"records": len(records), "errors": errors, "warnings": warnings,
+            "ok": not errors}
+
+
 def compare(text: str, size: int = 400, overlap: int = 80) -> list[ChunkStats]:
     source_chars = len(text.strip())
     return [
@@ -438,12 +475,41 @@ def main(argv: list[str] | None = None) -> int:
         help="emit one strategy's chunks as JSONL records ready to embed",
     )
     mode.add_argument(
+        "--check-export",
+        action="store_true",
+        help="validate this export file: hash/chars/est_tokens must match "
+        "each record's text (exit 1 if not)",
+    )
+    mode.add_argument(
         "--diff-export",
         metavar="OLD.jsonl",
         help="diff this export file against an older export: print the "
         "upsert/delete/skip plan instead of re-embedding everything",
     )
     args = parser.parse_args(argv)
+
+    if args.check_export:
+        try:
+            records = load_export_records(
+                Path(args.file).read_text(encoding="utf-8").splitlines()
+            )
+        except (OSError, ValueError) as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 2
+        report = validate_export(records)
+        if args.json:
+            print(json.dumps(report, indent=2, ensure_ascii=False))
+        else:
+            for problem in report["errors"]:
+                print(f"error   {problem}")
+            for problem in report["warnings"]:
+                print(f"warning {problem}")
+            verdict = "ok" if report["ok"] else "FAILED"
+            print(
+                f"\n{report['records']} records checked: {verdict} "
+                f"({len(report['errors'])} errors, {len(report['warnings'])} warnings)."
+            )
+        return 0 if report["ok"] else 1
 
     if args.diff_export:
         try:
