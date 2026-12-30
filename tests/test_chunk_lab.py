@@ -10,6 +10,7 @@ from chunk_lab import (
     bm25_scores,
     chunk,
     compare,
+    dedupe_export,
     diff_exports,
     export_records,
     fixed_chunks,
@@ -329,3 +330,41 @@ def test_check_export_cli_exit_codes(tmp_path, capsys):
     assert main([str(export_file), "--check-export", "--json"]) == 1
     assert json.loads(capsys.readouterr().out)["ok"] is False
     assert main([str(tmp_path / "missing.jsonl"), "--check-export"]) == 2
+
+
+def test_dedupe_export_keeps_first_copy_and_counts_savings():
+    records = export_records(TEXT, "paragraph", size=150, source="notes.md")
+    dupe = dict(records[0], id="notes.md:paragraph:99")
+    result = dedupe_export(records + [dupe])
+    assert [r["id"] for r in result["kept"]] == [r["id"] for r in records]
+    assert result["dropped"] == [
+        {"id": "notes.md:paragraph:99", "duplicate_of": records[0]["id"]}
+    ]
+    assert result["tokens_saved"] == dupe["est_tokens"] > 0
+    # No duplicates: everything kept, nothing saved.
+    clean = dedupe_export(records)
+    assert clean["kept"] == records and clean["dropped"] == []
+    assert clean["tokens_saved"] == 0
+    # Older exports without content_hash still dedupe on the text itself.
+    legacy = [dict(r) for r in records]
+    for record in legacy:
+        del record["content_hash"]
+    legacy.append(dict(legacy[1], id="notes.md:paragraph:100"))
+    assert dedupe_export(legacy)["dropped"][0]["duplicate_of"] == records[1]["id"]
+
+
+def test_dedupe_export_cli_emits_jsonl_and_summary(tmp_path, capsys):
+    export_file = tmp_path / "chunks.jsonl"
+    records = export_records(TEXT, "recursive", size=150, source="notes.md")
+    records.append(dict(records[0], id="notes.md:recursive:99"))
+    export_file.write_text(
+        "\n".join(json.dumps(r) for r in records), encoding="utf-8"
+    )
+    assert main([str(export_file), "--dedupe-export"]) == 0
+    captured = capsys.readouterr()
+    kept = [json.loads(line) for line in captured.out.splitlines()]
+    assert [r["id"] for r in kept] == [r["id"] for r in records[:-1]]
+    assert "1 dropped" in captured.err
+    assert main([str(export_file), "--dedupe-export", "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["dropped"][0]["id"].endswith(":99")
+    assert main([str(tmp_path / "missing.jsonl"), "--dedupe-export"]) == 2
