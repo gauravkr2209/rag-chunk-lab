@@ -27,6 +27,7 @@ python chunk_lab.py notes.md --size 400 --export recursive > chunks.jsonl
 python chunk_lab.py notes.md --size 400 --query "why does overlap cost tokens?"
 python chunk_lab.py chunks-v2.jsonl --diff-export chunks-v1.jsonl
 python chunk_lab.py chunks.jsonl --check-export   # validate before embedding
+python chunk_lab.py chunks.jsonl --dedupe-export > clean.jsonl  # drop duplicate chunks
 ```
 
 `--export` emits the winning strategy's chunks as JSONL, one record per
@@ -54,6 +55,12 @@ changed, leaving a stale vector in the index — the check names that
 record and exits non-zero, so it can gate an embedding pipeline.
 Duplicate text under different ids is reported as a warning (it embeds
 fine; it just pays twice for one vector).
+
+`--dedupe-export` acts on that warning: it emits the export with
+duplicate-text records dropped (first copy kept, summary on stderr so
+stdout stays pipeable JSONL). Boilerplate chunked verbatim into several
+chunks otherwise pays full embedding price per copy — and the copies
+crowd retrieval, filling top-k slots with the same passage.
 
 Example output:
 

@@ -444,6 +444,36 @@ def validate_export(records: list[dict]) -> dict:
             "ok": not errors}
 
 
+def dedupe_export(records: list[dict]) -> dict:
+    """Drop records whose text duplicates an earlier record, keeping the first.
+
+    ``--check-export`` only warns about duplicate text; this acts on it.
+    Boilerplate (headers, footers, repeated disclaimers) chunked from a
+    long document often lands in several chunks verbatim, and embedding
+    each copy pays full price for a vector the index already has — worse,
+    the copies crowd retrieval, so one boilerplate passage can fill every
+    top-k slot. Identity is the ``content_hash`` when present (it is the
+    hash of the exact text), falling back to hashing ``text`` itself, so
+    records from an older export without hashes still dedupe. The first
+    occurrence wins because its id is the one earlier diffs already know.
+    """
+    kept: list[dict] = []
+    dropped: list[dict] = []
+    seen: dict[str, str] = {}
+    tokens_saved = 0
+    for record in records:
+        key = record.get("content_hash") or hashlib.sha256(
+            str(record.get("text", "")).encode("utf-8")
+        ).hexdigest()
+        if key in seen:
+            dropped.append({"id": record.get("id"), "duplicate_of": seen[key]})
+            tokens_saved += record.get("est_tokens", 0)
+        else:
+            seen[key] = record.get("id")
+            kept.append(record)
+    return {"kept": kept, "dropped": dropped, "tokens_saved": tokens_saved}
+
+
 def compare(text: str, size: int = 400, overlap: int = 80) -> list[ChunkStats]:
     source_chars = len(text.strip())
     return [
@@ -481,6 +511,12 @@ def main(argv: list[str] | None = None) -> int:
         "each record's text (exit 1 if not)",
     )
     mode.add_argument(
+        "--dedupe-export",
+        action="store_true",
+        help="emit this export with duplicate-text records dropped "
+        "(first copy kept; summary on stderr, JSONL on stdout)",
+    )
+    mode.add_argument(
         "--diff-export",
         metavar="OLD.jsonl",
         help="diff this export file against an older export: print the "
@@ -510,6 +546,32 @@ def main(argv: list[str] | None = None) -> int:
                 f"({len(report['errors'])} errors, {len(report['warnings'])} warnings)."
             )
         return 0 if report["ok"] else 1
+
+    if args.dedupe_export:
+        try:
+            records = load_export_records(
+                Path(args.file).read_text(encoding="utf-8").splitlines()
+            )
+        except (OSError, ValueError) as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 2
+        result = dedupe_export(records)
+        if args.json:
+            print(json.dumps(result, indent=2, ensure_ascii=False))
+        else:
+            for record in result["kept"]:
+                print(json.dumps(record, ensure_ascii=False))
+            for drop in result["dropped"]:
+                print(
+                    f"dropped {drop['id']} (duplicate of {drop['duplicate_of']})",
+                    file=sys.stderr,
+                )
+            print(
+                f"{len(result['kept'])} kept, {len(result['dropped'])} dropped "
+                f"(~{result['tokens_saved']} tokens saved).",
+                file=sys.stderr,
+            )
+        return 0
 
     if args.diff_export:
         try:
