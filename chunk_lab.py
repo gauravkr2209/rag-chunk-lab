@@ -474,6 +474,44 @@ def dedupe_export(records: list[dict]) -> dict:
     return {"kept": kept, "dropped": dropped, "tokens_saved": tokens_saved}
 
 
+def merge_exports(base: list[dict], other: list[dict]) -> dict:
+    """Merge two exports into one corpus without silently overwriting vectors.
+
+    Per-document exports have to become one index eventually. A plain
+    ``cat a.jsonl b.jsonl`` is unsafe: the same ``id`` in both files with
+    different text would upsert two different chunks into one vector slot,
+    and whichever embedded last would win with no trace. So identical
+    id+hash pairs are de-duplicated (re-exporting a shared document is
+    harmless), while the same id with a different ``content_hash`` is a
+    hard error naming the id — rename a source or re-export, do not guess.
+    Order is base first, then the new records from ``other`` in file order,
+    so merged output stays diff-stable against either input.
+    """
+    merged = list(base)
+    by_id = {r["id"]: r for r in base}
+    added: list[str] = []
+    skipped: list[str] = []
+    for record in other:
+        existing = by_id.get(record["id"])
+        if existing is None:
+            by_id[record["id"]] = record
+            merged.append(record)
+            added.append(record["id"])
+        elif existing.get("content_hash") == record.get("content_hash"):
+            skipped.append(record["id"])
+        else:
+            raise ValueError(
+                f"conflicting id {record['id']!r}: same id, different "
+                "content_hash — merging would silently overwrite a vector"
+            )
+    return {
+        "merged": merged,
+        "added": added,
+        "skipped_duplicates": skipped,
+        "est_tokens": sum(r.get("est_tokens", 0) for r in merged),
+    }
+
+
 def compare(text: str, size: int = 400, overlap: int = 80) -> list[ChunkStats]:
     source_chars = len(text.strip())
     return [
@@ -515,6 +553,13 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="emit this export with duplicate-text records dropped "
         "(first copy kept; summary on stderr, JSONL on stdout)",
+    )
+    mode.add_argument(
+        "--merge-export",
+        metavar="OTHER.jsonl",
+        help="merge this export with another into one corpus JSONL "
+        "(identical id+hash de-duplicated; same id, different hash is "
+        "an error; summary on stderr)",
     )
     mode.add_argument(
         "--diff-export",
@@ -569,6 +614,32 @@ def main(argv: list[str] | None = None) -> int:
             print(
                 f"{len(result['kept'])} kept, {len(result['dropped'])} dropped "
                 f"(~{result['tokens_saved']} tokens saved).",
+                file=sys.stderr,
+            )
+        return 0
+
+    if args.merge_export:
+        try:
+            base = load_export_records(
+                Path(args.file).read_text(encoding="utf-8").splitlines()
+            )
+            other = load_export_records(
+                Path(args.merge_export).read_text(encoding="utf-8").splitlines()
+            )
+            result = merge_exports(base, other)
+        except (OSError, ValueError) as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 2
+        if args.json:
+            print(json.dumps(result, indent=2, ensure_ascii=False))
+        else:
+            for record in result["merged"]:
+                print(json.dumps(record, ensure_ascii=False))
+            print(
+                f"{len(result['merged'])} records merged "
+                f"({len(result['added'])} added, "
+                f"{len(result['skipped_duplicates'])} identical duplicates "
+                f"skipped, ~{result['est_tokens']} tokens to embed).",
                 file=sys.stderr,
             )
         return 0

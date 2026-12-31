@@ -28,6 +28,7 @@ python chunk_lab.py notes.md --size 400 --query "why does overlap cost tokens?"
 python chunk_lab.py chunks-v2.jsonl --diff-export chunks-v1.jsonl
 python chunk_lab.py chunks.jsonl --check-export   # validate before embedding
 python chunk_lab.py chunks.jsonl --dedupe-export > clean.jsonl  # drop duplicate chunks
+python chunk_lab.py a.jsonl --merge-export b.jsonl > corpus.jsonl  # merge per-doc exports
 ```
 
 `--export` emits the winning strategy's chunks as JSONL, one record per
@@ -61,6 +62,12 @@ duplicate-text records dropped (first copy kept, summary on stderr so
 stdout stays pipeable JSONL). Boilerplate chunked verbatim into several
 chunks otherwise pays full embedding price per copy — and the copies
 crowd retrieval, filling top-k slots with the same passage.
+
+`--merge-export OTHER.jsonl` combines per-document exports into one
+corpus safely: identical id+hash records are de-duplicated, but the same
+id with a different `content_hash` is a hard error — a plain `cat` would
+upsert two different chunks into one vector slot and let whichever
+embedded last silently win.
 
 Example output:
 
