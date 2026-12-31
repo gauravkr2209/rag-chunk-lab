@@ -17,6 +17,7 @@ from chunk_lab import (
     heading_chunks,
     load_export_records,
     main,
+    merge_exports,
     paragraph_chunks,
     query_probe,
     recursive_chunks,
@@ -368,3 +369,44 @@ def test_dedupe_export_cli_emits_jsonl_and_summary(tmp_path, capsys):
     assert main([str(export_file), "--dedupe-export", "--json"]) == 0
     assert json.loads(capsys.readouterr().out)["dropped"][0]["id"].endswith(":99")
     assert main([str(tmp_path / "missing.jsonl"), "--dedupe-export"]) == 2
+
+
+def test_merge_exports_dedupes_identical_and_rejects_conflicts():
+    base = export_records(TEXT, "paragraph", size=150, source="a.md")
+    other = export_records(TEXT, "paragraph", size=150, source="b.md")
+    # Same text, different source ids: everything is added, order preserved.
+    result = merge_exports(base, other)
+    assert [r["id"] for r in result["merged"]] == [r["id"] for r in base + other]
+    assert result["added"] == [r["id"] for r in other]
+    assert result["skipped_duplicates"] == []
+    assert result["est_tokens"] == sum(r["est_tokens"] for r in base + other)
+    # Re-merging an identical export is a no-op, not a duplicate corpus.
+    again = merge_exports(base, [dict(r) for r in base])
+    assert again["merged"] == base and again["added"] == []
+    assert again["skipped_duplicates"] == [r["id"] for r in base]
+    # Same id, different text: merging would silently overwrite a vector.
+    conflict = [dict(base[0], content_hash="f" * 64)]
+    with pytest.raises(ValueError, match="conflicting id"):
+        merge_exports(base, conflict)
+
+
+def test_merge_export_cli_jsonl_summary_and_conflict_exit(tmp_path, capsys):
+    base = export_records(TEXT, "recursive", size=150, source="a.md")
+    other = export_records(TEXT, "recursive", size=150, source="b.md")
+    base_file = tmp_path / "a.jsonl"
+    other_file = tmp_path / "b.jsonl"
+    base_file.write_text("\n".join(json.dumps(r) for r in base), encoding="utf-8")
+    other_file.write_text("\n".join(json.dumps(r) for r in other), encoding="utf-8")
+    assert main([str(base_file), "--merge-export", str(other_file)]) == 0
+    captured = capsys.readouterr()
+    merged = [json.loads(line) for line in captured.out.splitlines()]
+    assert [r["id"] for r in merged] == [r["id"] for r in base + other]
+    assert "records merged" in captured.err
+    # Conflict: exit 2, nothing on stdout to pipe into an embedder.
+    other_file.write_text(
+        json.dumps(dict(base[0], content_hash="f" * 64)), encoding="utf-8"
+    )
+    assert main([str(base_file), "--merge-export", str(other_file)]) == 2
+    captured = capsys.readouterr()
+    assert captured.out == "" and "conflicting id" in captured.err
+    assert main([str(base_file), "--merge-export", str(tmp_path / "missing.jsonl")]) == 2
