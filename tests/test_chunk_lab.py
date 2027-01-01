@@ -21,6 +21,7 @@ from chunk_lab import (
     paragraph_chunks,
     query_probe,
     recursive_chunks,
+    search_export,
     sentence_chunks,
     stats_for,
     validate_export,
@@ -410,3 +411,40 @@ def test_merge_export_cli_jsonl_summary_and_conflict_exit(tmp_path, capsys):
     captured = capsys.readouterr()
     assert captured.out == "" and "conflicting id" in captured.err
     assert main([str(base_file), "--merge-export", str(tmp_path / "missing.jsonl")]) == 2
+
+
+def test_search_export_ranks_matches_and_omits_zero_scores():
+    records = export_records(TEXT, "paragraph", size=150, source="a.md")
+    records += export_records(
+        "Cooking rice needs water, heat and patience.", "paragraph",
+        size=150, source="b.md",
+    )
+    hits = search_export(records, "overlap duplication embedding tokens", top_k=2)
+    assert hits and hits[0]["rank"] == 1 and hits[0]["source"] == "a.md"
+    assert all(hit["score"] > 0 for hit in hits)
+    assert len(hits) <= 2
+    # No overlap with the corpus: empty, not padded with non-matches.
+    assert search_export(records, "quantum chromodynamics") == []
+    with pytest.raises(ValueError, match="top_k"):
+        search_export(records, "overlap", top_k=0)
+    with pytest.raises(ValueError, match="query"):
+        search_export(records, "  ")
+    broken = [dict(records[0], text="")]
+    with pytest.raises(ValueError, match="text is missing"):
+        search_export(broken, "overlap")
+
+
+def test_search_export_cli_text_json_and_no_match(tmp_path, capsys):
+    records = export_records(TEXT, "recursive", size=150, source="a.md")
+    corpus = tmp_path / "corpus.jsonl"
+    corpus.write_text("\n".join(json.dumps(r) for r in records), encoding="utf-8")
+    assert main([str(corpus), "--search-export", "overlap boundary", "--top-k", "1"]) == 0
+    out = capsys.readouterr().out
+    assert out.startswith("1.") and "a.md:recursive:" in out
+    assert main([str(corpus), "--search-export", "overlap", "--json"]) == 0
+    hits = json.loads(capsys.readouterr().out)
+    assert hits and hits[0]["id"].startswith("a.md:recursive:")
+    assert main([str(corpus), "--search-export", "zzzqqq"]) == 0
+    assert "no chunks" in capsys.readouterr().out
+    assert main([str(corpus), "--search-export", "overlap", "--top-k", "0"]) == 2
+    assert main([str(tmp_path / "missing.jsonl"), "--search-export", "x"]) == 2
