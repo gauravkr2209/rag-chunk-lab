@@ -512,6 +512,42 @@ def merge_exports(base: list[dict], other: list[dict]) -> dict:
     }
 
 
+def search_export(records: list[dict], query: str, top_k: int = 5) -> list[dict]:
+    """BM25-search an exported corpus, returning only chunks that match.
+
+    ``--query`` probes one document before chunking choices are locked in;
+    this searches the corpus that actually ships -- after merging and
+    deduping -- so a question can be sanity-checked against the exact
+    records an embedder will receive, ids included. Zero-score records are
+    omitted rather than padded into the results: a top-k list full of
+    non-matches looks like retrieval working when it is not. Ties keep
+    export order, so results are stable across runs.
+    """
+    if top_k < 1:
+        raise ValueError("top_k must be at least 1")
+    if not query.strip():
+        raise ValueError("query must not be empty")
+    for record in records:
+        if not isinstance(record.get("text"), str) or not record["text"].strip():
+            raise ValueError(f"{record.get('id', '<missing id>')}: text is missing or empty")
+    scores = bm25_scores(query, [r["text"] for r in records])
+    ranked = sorted(
+        (i for i, score in enumerate(scores) if score > 0),
+        key=lambda i: (-scores[i], i),
+    )[:top_k]
+    return [
+        {
+            "rank": rank,
+            "id": records[i]["id"],
+            "source": records[i].get("source"),
+            "strategy": records[i].get("strategy"),
+            "score": round(scores[i], 4),
+            "preview": " ".join(records[i]["text"].split())[:100],
+        }
+        for rank, i in enumerate(ranked, 1)
+    ]
+
+
 def compare(text: str, size: int = 400, overlap: int = 80) -> list[ChunkStats]:
     source_chars = len(text.strip())
     return [
@@ -526,6 +562,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--size", type=int, default=400, help="max chunk chars (default 400)")
     parser.add_argument("--overlap", type=int, default=80, help="fixed-strategy overlap (default 80)")
     parser.add_argument("--json", action="store_true", help="emit JSON instead of a table")
+    parser.add_argument(
+        "--top-k", type=int, default=5, help="max hits for --search-export (default 5)"
+    )
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument(
         "--show",
@@ -560,6 +599,12 @@ def main(argv: list[str] | None = None) -> int:
         help="merge this export with another into one corpus JSONL "
         "(identical id+hash de-duplicated; same id, different hash is "
         "an error; summary on stderr)",
+    )
+    mode.add_argument(
+        "--search-export",
+        metavar="TEXT",
+        help="BM25-search this export corpus for TEXT (only matching "
+        "chunks, best first; --top-k caps the hits)",
     )
     mode.add_argument(
         "--diff-export",
@@ -642,6 +687,26 @@ def main(argv: list[str] | None = None) -> int:
                 f"skipped, ~{result['est_tokens']} tokens to embed).",
                 file=sys.stderr,
             )
+        return 0
+
+    if args.search_export:
+        try:
+            records = load_export_records(
+                Path(args.file).read_text(encoding="utf-8").splitlines()
+            )
+            hits = search_export(records, args.search_export, top_k=args.top_k)
+        except (OSError, ValueError) as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 2
+        if args.json:
+            print(json.dumps(hits, indent=2, ensure_ascii=False))
+        elif not hits:
+            print(f"no chunks in {args.file} match {args.search_export!r}.")
+        else:
+            for hit in hits:
+                print(
+                    f"{hit['rank']}. {hit['score']:.3f}  {hit['id']}  {hit['preview']}"
+                )
         return 0
 
     if args.diff_export:

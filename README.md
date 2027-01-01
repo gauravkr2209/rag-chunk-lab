@@ -29,6 +29,7 @@ python chunk_lab.py chunks-v2.jsonl --diff-export chunks-v1.jsonl
 python chunk_lab.py chunks.jsonl --check-export   # validate before embedding
 python chunk_lab.py chunks.jsonl --dedupe-export > clean.jsonl  # drop duplicate chunks
 python chunk_lab.py a.jsonl --merge-export b.jsonl > corpus.jsonl  # merge per-doc exports
+python chunk_lab.py corpus.jsonl --search-export "why overlap?" --top-k 3  # search the corpus
 ```
 
 `--export` emits the winning strategy's chunks as JSONL, one record per
@@ -68,6 +69,13 @@ corpus safely: identical id+hash records are de-duplicated, but the same
 id with a different `content_hash` is a hard error — a plain `cat` would
 upsert two different chunks into one vector slot and let whichever
 embedded last silently win.
+
+`--search-export TEXT` BM25-searches the exported corpus itself — the
+exact records, ids included, that an embedder will receive after merging
+and deduping — so a question can be sanity-checked against what ships.
+Only matching chunks are returned, best first (`--top-k` caps the list);
+a query with no match returns nothing rather than a padded list of
+zero-score chunks that looks like retrieval working.
 
 Example output:
 
