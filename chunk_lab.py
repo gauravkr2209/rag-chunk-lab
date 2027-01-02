@@ -548,6 +548,53 @@ def search_export(records: list[dict], query: str, top_k: int = 5) -> list[dict]
     ]
 
 
+def stats_export(records: list[dict]) -> dict:
+    """Summarise an exported corpus before paying to embed it.
+
+    The other export modes each answer one question (is it valid, what
+    changed, what matches); none answers "what am I about to embed?"
+    after several per-document exports are merged. A corpus can quietly
+    be dominated by one source, mix strategies that were never meant to
+    ship together, or carry duplicate text that ``--dedupe-export``
+    would drop. This reports totals plus a per-source and per-strategy
+    breakdown (records, chars, ~tokens), the chunk-size spread, and how
+    many records duplicate earlier text with the tokens they waste --
+    so the embed bill and the skew are visible before the API call,
+    not on the invoice. Missing source/strategy group under ``None``
+    rather than being dropped, so old exports still summarise honestly.
+    """
+    def group(key: str) -> list[dict]:
+        buckets: dict = {}
+        for record in records:
+            bucket = buckets.setdefault(
+                record.get(key), {"records": 0, "chars": 0, "est_tokens": 0}
+            )
+            bucket["records"] += 1
+            bucket["chars"] += record.get("chars", len(str(record.get("text", ""))))
+            bucket["est_tokens"] += record.get("est_tokens", 0)
+        return [
+            {key: name, **bucket}
+            for name, bucket in sorted(
+                buckets.items(), key=lambda item: (-item[1]["est_tokens"], str(item[0]))
+            )
+        ]
+
+    sizes = [r.get("chars", len(str(r.get("text", "")))) for r in records]
+    deduped = dedupe_export(records)
+    return {
+        "records": len(records),
+        "chars": sum(sizes),
+        "est_tokens": sum(r.get("est_tokens", 0) for r in records),
+        "min_chars": min(sizes, default=0),
+        "max_chars": max(sizes, default=0),
+        "mean_chars": round(sum(sizes) / len(sizes), 1) if sizes else 0,
+        "duplicate_records": len(deduped["dropped"]),
+        "duplicate_tokens": deduped["tokens_saved"],
+        "by_source": group("source"),
+        "by_strategy": group("strategy"),
+    }
+
+
 def compare(text: str, size: int = 400, overlap: int = 80) -> list[ChunkStats]:
     source_chars = len(text.strip())
     return [
@@ -605,6 +652,12 @@ def main(argv: list[str] | None = None) -> int:
         metavar="TEXT",
         help="BM25-search this export corpus for TEXT (only matching "
         "chunks, best first; --top-k caps the hits)",
+    )
+    mode.add_argument(
+        "--stats-export",
+        action="store_true",
+        help="summarise this export corpus: totals, per-source/strategy "
+        "breakdown and duplicate-text cost before embedding",
     )
     mode.add_argument(
         "--diff-export",
@@ -706,6 +759,39 @@ def main(argv: list[str] | None = None) -> int:
             for hit in hits:
                 print(
                     f"{hit['rank']}. {hit['score']:.3f}  {hit['id']}  {hit['preview']}"
+                )
+        return 0
+
+    if args.stats_export:
+        try:
+            records = load_export_records(
+                Path(args.file).read_text(encoding="utf-8").splitlines()
+            )
+        except (OSError, ValueError) as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 2
+        report = stats_export(records)
+        if args.json:
+            print(json.dumps(report, indent=2, ensure_ascii=False))
+        else:
+            print(
+                f"{report['records']} records, {report['chars']} chars, "
+                f"~{report['est_tokens']} tokens to embed "
+                f"(chunk chars min {report['min_chars']}, "
+                f"mean {report['mean_chars']}, max {report['max_chars']})."
+            )
+            for label, rows in (("source", report["by_source"]),
+                                ("strategy", report["by_strategy"])):
+                for row in rows:
+                    print(
+                        f"  {label} {row[label]}: {row['records']} records, "
+                        f"~{row['est_tokens']} tokens"
+                    )
+            if report["duplicate_records"]:
+                print(
+                    f"warning: {report['duplicate_records']} records duplicate "
+                    f"earlier text (~{report['duplicate_tokens']} tokens) -- "
+                    "run --dedupe-export before embedding."
                 )
         return 0
 
