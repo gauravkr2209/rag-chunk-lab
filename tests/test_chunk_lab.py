@@ -23,6 +23,7 @@ from chunk_lab import (
     recursive_chunks,
     search_export,
     sentence_chunks,
+    stats_export,
     stats_for,
     validate_export,
 )
@@ -448,3 +449,34 @@ def test_search_export_cli_text_json_and_no_match(tmp_path, capsys):
     assert "no chunks" in capsys.readouterr().out
     assert main([str(corpus), "--search-export", "overlap", "--top-k", "0"]) == 2
     assert main([str(tmp_path / "missing.jsonl"), "--search-export", "x"]) == 2
+
+
+def test_stats_export_breaks_down_corpus_and_duplicate_cost():
+    records = export_records(TEXT, "paragraph", size=150, source="a.md")
+    records += export_records(TEXT, "recursive", size=150, source="b.md")
+    report = stats_export(records)
+    assert report["records"] == len(records)
+    assert report["est_tokens"] == sum(r["est_tokens"] for r in records)
+    assert {row["source"] for row in report["by_source"]} == {"a.md", "b.md"}
+    assert {row["strategy"] for row in report["by_strategy"]} == {
+        "paragraph", "recursive"
+    }
+    # Breakdowns must add back up to the totals, not lose records.
+    assert sum(r["records"] for r in report["by_source"]) == len(records)
+    assert sum(r["est_tokens"] for r in report["by_strategy"]) == report["est_tokens"]
+    assert report["min_chars"] <= report["mean_chars"] <= report["max_chars"]
+    # Same text under a second source is duplicate text worth flagging.
+    assert report["duplicate_records"] > 0 and report["duplicate_tokens"] > 0
+    assert stats_export([])["records"] == 0
+
+
+def test_stats_export_cli_text_json_and_missing(tmp_path, capsys):
+    records = export_records(TEXT, "recursive", size=150, source="a.md")
+    corpus = tmp_path / "corpus.jsonl"
+    corpus.write_text("\n".join(json.dumps(r) for r in records), encoding="utf-8")
+    assert main([str(corpus), "--stats-export"]) == 0
+    out = capsys.readouterr().out
+    assert f"{len(records)} records" in out and "source a.md" in out
+    assert main([str(corpus), "--stats-export", "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["records"] == len(records)
+    assert main([str(tmp_path / "missing.jsonl"), "--stats-export"]) == 2
